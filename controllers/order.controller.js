@@ -8,7 +8,7 @@ import ShippingSettings from '../models/shippingSettings.model.js';
 import mongoose from 'mongoose';
 import createError from '../utils/error.js';
 import { createNotifications } from '../utils/notification.js';
-import { sendPushToAdmins } from '../utils/webPush.js';
+import { sendPushToAdmins, ADMIN_ROLES } from '../utils/webPush.js';
 import { formatPaginationResponse } from '../middlewares/pagination.js';
 import { withStableTiebreaker } from '../utils/pagination.js';
 import { earnPointsFromOrder, revokePointsFromOrder, refundRedeemedPointsForOrder } from './loyalty.controller.js';
@@ -360,7 +360,10 @@ export const createOrder = async (req, res, next) => {
       try {
         const io = req.app.get("io");
         const sellerIds = [...new Set(orderItemsSource.map((i) => i.product.seller.toString()))];
-        const admin = await User.findOne({ role: "admin" }).select("_id");
+        // Every admin and super_admin gets the alert (skip any who is already notified as the seller)
+        const adminUsersForOrder = (await User.find({ role: { $in: ADMIN_ROLES } }).select("_id").lean())
+          .map((a) => a._id.toString())
+          .filter((id) => !sellerIds.includes(id));
 
         await Promise.all([
           ...sellerIds.map((sellerId) =>
@@ -378,11 +381,11 @@ export const createOrder = async (req, res, next) => {
             userId: req.user._id.toString(),
             data: { orderId: order._id }, link: `/orders/${order._id}`,
           }),
-          ...(admin ? [createNotifications({
+          ...(adminUsersForOrder.length ? [createNotifications({
             io, title: "🔔 طلب جديد",
             message: `طلب جديد. رقم الطلب: ${order._id.toString().slice(-6)}`,
             type: "ORDER_PLACED", actor: req.user._id,
-            userId: admin._id.toString(),
+            userId: adminUsersForOrder,
             data: { orderId: order._id }, link: `/orders/${order._id}`,
           })] : []),
         ]);
@@ -636,7 +639,7 @@ export const confirmPreparation = async (req, res, next) => {
       (async () => {
         try {
           const io = req.app.get("io");
-          const adminUsers = await User.find({ role: 'admin' }).select('_id').lean();
+          const adminUsers = await User.find({ role: { $in: ADMIN_ROLES } }).select('_id').lean();
           if (adminUsers.length > 0) {
             const productNames = sellerItems.map(it => it.product?.title || "Product");
             await createNotifications({
