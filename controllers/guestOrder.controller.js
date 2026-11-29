@@ -8,6 +8,8 @@ import GuestOrder from '../models/guestOrder.model.js';
 import ShippingSettings from '../models/shippingSettings.model.js';
 import createError from '../utils/error.js';
 import { createNotifications } from '../utils/notification.js';
+import { sendPushToAdmins, ADMIN_ROLES } from '../utils/webPush.js';
+import User from '../models/user.model.js';
 import { resolveSelection, reserveStock, returnStock } from '../utils/inventory.js';
 
 // ─────────────────────────────────────────────
@@ -382,7 +384,30 @@ export const createGuestOrder = async (req, res, next) => {
             })
         );
 
-        await Promise.all(notifPromises);
+        // Admins and super_admins get the same new-order alert (bell + Web Push) as for signed-in orders
+        const admins = await User.find({ role: { $in: ADMIN_ROLES } }).select("_id").lean();
+        const adminIds = admins.map((a) => a._id.toString()).filter((id) => !sellerIds.includes(id));
+        const adminNotif = adminIds.length
+          ? createNotifications({
+              io,
+              title: "🔔 طلب جديد",
+              message: `طلب جديد من ضيف. رقم الطلب: ${order._id.toString().slice(-6)}`,
+              type: "ORDER_PLACED",
+              actor: null,
+              userId: adminIds,
+              data: { orderId: order._id },
+              link: `/orders/${order._id}`,
+            })
+          : Promise.resolve();
+
+        await Promise.all([...notifPromises, adminNotif]);
+
+        sendPushToAdmins({
+          title: "🔔 طلب جديد",
+          body: `طلب جديد من ضيف. رقم الطلب: ${order._id.toString().slice(-6)}`,
+          url: "/admin",
+          tag: `order-${order._id.toString()}`,
+        }).catch((e) => console.error("[webPush] guest order admin push failed:", e?.message));
       } catch (err) {
         if (process.env.NODE_ENV !== "production") {
           console.error(
