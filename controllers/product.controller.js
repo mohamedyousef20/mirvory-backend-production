@@ -8,6 +8,7 @@ import createError from '../utils/error.js';
 import { formatPaginationResponse } from '../middlewares/pagination.js';
 import { withStableTiebreaker } from '../utils/pagination.js';
 import cloudinary from '../config/cloudinary.js';
+import { isValidTier, TIER_NOTE_MAX } from '../utils/productTiers.js';
 import { normalizeColors, toClientProduct } from '../utils/inventory.js';
 import AuditLogService from '../services/auditLog.service.js';
 import { buildProductFilter, buildProductFacets } from '../utils/productFilters.js';
@@ -64,6 +65,13 @@ export const createProduct = async (req, res, next) => {
       }
     }
 
+    // Tier fields: admin only, validated like on update.
+    const tierAdmin = ['admin', 'super_admin'].includes(req.user.role);
+    const tier = tierAdmin && typeof productData.tier === 'string' ? productData.tier.trim() : '';
+    const tierNote = tierAdmin && typeof productData.tierNote === 'string' ? productData.tierNote.trim() : '';
+    if (!isValidTier(tier)) throw new createError('tier: invalid value', 400);
+    if (tierNote.length > TIER_NOTE_MAX) throw new createError(`tierNote: text up to ${TIER_NOTE_MAX} characters`, 400);
+
     const product = await Product.create({
       seller: req.user._id,
       title: productData.title,
@@ -73,6 +81,8 @@ export const createProduct = async (req, res, next) => {
       price,
       discountPercentage,
       discountedPrice,
+      tier,
+      tierNote,
       category: productData.category,
       status: 'pending',
       isApproved: false,
@@ -414,7 +424,7 @@ export const getProducts = async (req, res, next) => {
     const [total, products] = await Promise.all([
       Product.countDocuments(filter),
       Product.find(filter)
-        .select('title colors price discountedPrice discountPercentage ratings seller category status sold quantity')
+        .select('title colors price discountedPrice discountPercentage ratings seller category status sold quantity tier tierNote')
         .populate('seller', 'firstName lastName')
         .populate('category', 'name')
         .sort(sortObj)

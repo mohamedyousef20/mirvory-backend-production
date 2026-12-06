@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { PRODUCT_TIERS, TIER_NOTE_MAX } from '../utils/productTiers.js';
 
 // v5: every size (and its stock) belongs to exactly one color.
 // Stock key = Product + Color(value) + Size.
@@ -52,6 +53,10 @@ const productSchema = new mongoose.Schema({
   // Set by the v5 migration when the per-color/size stock was estimated from the old single number
   needsStockReview: { type: Boolean, default: false },
   brand: { type: String, default: '' },
+  // Quality tier shown on the card/product page. '' = none. Set by an admin only.
+  tier: { type: String, enum: [...PRODUCT_TIERS, ''], default: '' },
+  // Optional per-product override of the tier's default one-line explanation.
+  tierNote: { type: String, default: '', trim: true, maxlength: TIER_NOTE_MAX },
   tags: [{ type: String }],
   ratings: {
     average: { type: Number, default: 0, min: 0, max: 5 },
