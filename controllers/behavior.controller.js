@@ -50,12 +50,22 @@ export const getBehaviorAnalytics = async (req, res) => {
     ]);
     const tot = Object.fromEntries(stepTotals.map((r) => [r._id, r.n]));
     const sessions = allSessions[0]?.n || 0;
+
+    // Orders created in the period, straight from the Order collection, so this number matches
+    // the orders dashboard (which counts the same rows) instead of the browser's tracking events.
+    // The tracked `purchase` event is fired by the customer's browser: it also counts orders that
+    // were later cancelled or deleted from the dashboard, and it counts sessions, not orders.
+    const [ordersTotal, ordersCancelled] = await Promise.all([
+      Order.countDocuments({ createdAt: { $gte: since } }),
+      Order.countDocuments({ createdAt: { $gte: since }, deliveryStatus: 'cancelled' }),
+    ]);
+
     const steps = [
       { key: 'sessions', label: 'زيارات (جلسات)', n: sessions },
       { key: 'product_view', label: 'شاهد منتج', n: tot.product_view || 0 },
       { key: 'add_to_cart', label: 'أضاف للسلة', n: tot.add_to_cart || 0 },
       { key: 'checkout_start', label: 'بدأ الشراء', n: tot.checkout_start || 0 },
-      { key: 'purchase', label: 'أكمل الطلب', n: tot.purchase || 0 },
+      { key: 'purchase', label: 'أكمل الطلب (طلبات مسجلة)', n: ordersTotal },
     ].map((s, i, a) => ({ ...s, ofPrev: i ? pct(s.n, a[i - 1].n) : 100, ofVisits: pct(s.n, sessions) }));
     const byDevice = {};
     for (const r of stepRows) { (byDevice[r.device] ||= {})[r.type] = r.n; }
@@ -145,7 +155,9 @@ export const getBehaviorAnalytics = async (req, res) => {
     return res.json({
       success: true,
       data: {
-        days, funnel: steps, byDevice, search: { top: topTerms, zero: zeroTerms }, sources: sources.map((s) => ({ source: s._id, sessions: s.n })),
+        days, funnel: steps,
+        orders: { total: ordersTotal, cancelled: ordersCancelled, live: ordersTotal - ordersCancelled, trackedSessions: tot.purchase || 0 },
+        byDevice, search: { top: topTerms, zero: zeroTerms }, sources: sources.map((s) => ({ source: s._id, sessions: s.n })),
         products: productLists, returnReasons: reasons.map((r) => ({ reason: r._id.reason, type: r._id.type, count: r.count })),
         abandonedCarts: { count: abandoned.length, value: Math.round(abandonedValue), list: abandonedList },
         customers: { guest: seg(true), registered: seg(false), registeredBuyers: buyers.length, repeatBuyers: repeat.length, repeatRate: pct(repeat.length, buyers.length), avgDaysBetweenOrders: avgGapDays },
