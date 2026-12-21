@@ -371,9 +371,7 @@ export const createGuestOrder = async (req, res, next) => {
             createNotifications({
               io,
               title: "🔔 طلب ضيف جديد",
-              message: `طلب جديد من ضيف: ${guestName}. رقم الطلب: ${order._id
-                .toString()
-                .slice(-6)}`,
+              message: `طلب جديد من ضيف: ${guestName}. رقم الطلب: \u2066${order.orderNumber}\u2069`,
               type: "ORDER_PLACED",
               actor: null,
               userId: sellerId,
@@ -391,7 +389,7 @@ export const createGuestOrder = async (req, res, next) => {
           ? createNotifications({
               io,
               title: "🔔 طلب جديد",
-              message: `طلب جديد من ضيف. رقم الطلب: ${order._id.toString().slice(-6)}`,
+              message: `طلب جديد من ضيف. رقم الطلب: \u2066${order.orderNumber}\u2069`,
               type: "ORDER_PLACED",
               actor: null,
               userId: adminIds,
@@ -404,7 +402,7 @@ export const createGuestOrder = async (req, res, next) => {
 
         sendPushToAdmins({
           title: "🔔 طلب جديد",
-          body: `طلب جديد من ضيف. رقم الطلب: ${order._id.toString().slice(-6)}`,
+          body: `طلب جديد من ضيف. رقم الطلب: \u2066${order.orderNumber}\u2069`,
           url: "/admin",
           tag: `order-${order._id.toString()}`,
         }).catch((e) => console.error("[webPush] guest order admin push failed:", e?.message));
@@ -503,21 +501,140 @@ export const linkGuestOrderToAccount = async (req, res, next) => {
 };
 
 // ─────────────────────────────────────────────
-// POST /api/guest-orders/lookup  { phone, orderNumber }
-// Recover a lost tracking token: both the phone used at checkout and the order number must match.
+// POST /api/guest-orders/lookup  { phone?, orderNumber? }
+// Recover a lost tracking token. Accepts what a customer actually types:
+//   261220-001-6619 · ٢٦١٢٢٠-٠٠١-٦٦١٩ · 2612200016619 · #261220-001-6619
+//   16DEE4 (the short id the notification shows) · the full order id · the phone alone
+//   the order number and the phone pasted together into either box.
 // ─────────────────────────────────────────────
+const AR_DIGITS = '٠١٢٣٤٥٦٧٨٩';
+const FA_DIGITS = '۰۱۲۳۴۵۶۷۸۹';
+
+// Arabic-Indic / Persian digits → Latin, so a number typed on an Arabic keyboard still matches.
+const toLatinDigits = (value) =>
+  String(value || '')
+    .replace(/[٠-٩]/g, (d) => String(AR_DIGITS.indexOf(d)))
+    .replace(/[۰-۹]/g, (d) => String(FA_DIGITS.indexOf(d)));
+
+const digitsOnly = (value) => toLatinDigits(value).replace(/\D/g, '');
+
+// The 10 digits a customer recognises: 01023433506 · +201023433506 · 201023433506 → 1023433506
+const phoneKey = (value) => {
+  const d = digitsOnly(value);
+  return d.length >= 10 ? d.slice(-10) : '';
+};
+
+// A phone typed into the order box together with the number ("261220-001-6619 01023433506").
+const phoneInText = (value) => {
+  for (const token of String(value || '').split(/[\s,;|]+/)) {
+    const d = digitsOnly(token);
+    if (/^(0020|20)?01\d{9}$/.test(d) || /^(20)?1\d{9}$/.test(d)) return d.slice(-10);
+  }
+  return '';
+};
+
+// Every plausible spelling of the order number: as typed, compacted, and the canonical
+// YYMMDD-XXX-XXXX form when the compacted value is 13 characters.
+const orderNumberForms = (value) => {
+  const forms = new Set();
+  const add = (part) => {
+    const bare = part.replace(/^#/, '').trim().toUpperCase();
+    const compact = toLatinDigits(part).replace(/[^0-9a-z]/gi, '').toUpperCase();
+    if (bare) forms.add(bare);
+    if (!compact) return;
+    forms.add(compact);
+    if (compact.length === 13) forms.add(`${compact.slice(0, 6)}-${compact.slice(6, 9)}-${compact.slice(9)}`);
+  };
+  const raw = String(value || '').trim();
+  add(raw);
+  // The number and the phone pasted together into one box: take each part on its own too.
+  for (const token of raw.split(/[\s,;|]+/)) add(token);
+  return [...forms];
+};
+
+// The notification bell and Web Push show the last 6 characters of the order id as "رقم الطلب".
+const findOrdersByShortId = async (shortId) =>
+  Order.aggregate([
+    { $match: { orderNumber: { $exists: true, $ne: null } } },
+    { $addFields: { idTail: { $toUpper: { $substrCP: [{ $toString: '$_id' }, 18, 6] } } } },
+    { $match: { idTail: shortId } },
+    { $limit: 5 },
+    { $project: { _id: 1 } },
+  ]);
+
 export const lookupGuestOrder = async (req, res, next) => {
   try {
-    const phone = String(req.body?.phone || '').replace(/\D/g, '').slice(-10);
-    const orderNumber = String(req.body?.orderNumber || '').trim().replace(/^#/, '');
-    if (phone.length < 10 || !orderNumber) throw new createError('رقم الموبايل ورقم الطلب مطلوبين', 400);
+    let orderField = String(req.body?.orderNumber || '');
+    let phoneField = String(req.body?.phone || '');
 
-    const order = await Order.findOne({ orderNumber }).select('_id').lean();
-    const guestRecord = order ? await GuestOrder.findOne({ order: order._id }).select('guestPhone trackingToken').lean() : null;
-    const stored = String(guestRecord?.guestPhone || '').replace(/\D/g, '').slice(-10);
-    if (!guestRecord || stored !== phone) throw new createError('مفيش طلب بالبيانات دي', 404);
+    // Someone may paste each value into the other box; swap them when that is clearly the case.
+    const looksLikeOrder = (v) => orderNumberForms(v).some((f) => f.replace(/[^0-9A-Z]/g, '').length === 13);
+    const looksLikePhone = (v) => /^(0020|20)?01\d{9}$/.test(digitsOnly(v)) || /^(20)?1\d{9}$/.test(digitsOnly(v));
+    if (!looksLikePhone(phoneField) && looksLikeOrder(phoneField) && looksLikePhone(orderField)) {
+      [orderField, phoneField] = [phoneField, orderField];
+    }
 
-    return res.status(200).json({ success: true, trackingToken: guestRecord.trackingToken });
+    const phone = phoneKey(phoneField) || phoneInText(orderField);
+    const forms = orderNumberForms(orderField);
+    const compactParts = toLatinDigits(orderField).split(/[^0-9a-z]+/i).filter(Boolean).map((t) => t.toUpperCase());
+
+    if (!phone && forms.length === 0) {
+      throw new createError('اكتب رقم الطلب أو رقم الموبايل اللي اتسجل بيه الطلب', 400);
+    }
+
+    // 1) the order number, in whatever shape it was typed
+    let order = forms.length ? await Order.findOne({ orderNumber: { $in: forms } }).select('_id').lean() : null;
+
+    // 2) the full order id, if that is what was pasted
+    const fullId = compactParts.find((t) => /^[0-9A-F]{24}$/.test(t));
+    if (!order && fullId) {
+      order = await Order.findById(fullId).select('_id').lean();
+    }
+
+    // 3) the short id the notification shows
+    const shortId = compactParts.find((t) => /^[0-9A-F]{6}$/.test(t));
+    if (!order && shortId) {
+      const hits = await findOrdersByShortId(shortId);
+      if (hits.length === 1) {
+        order = hits[0];
+      } else if (hits.length > 1) {
+        const records = await GuestOrder.find({ order: { $in: hits.map((h) => h._id) } })
+          .select('order guestPhone trackingToken')
+          .lean();
+        const matched = phone ? records.filter((r) => phoneKey(r.guestPhone) === phone) : records;
+        if (matched.length === 1) {
+          return res.status(200).json({ success: true, trackingToken: matched[0].trackingToken });
+        }
+        throw new createError('في أكتر من طلب بالرقم المختصر ده. اكتب رقم الطلب كامل (شكله كده: \u2066261220-001-6619\u2069).', 409);
+      }
+    }
+
+    if (order) {
+      const guestRecord = await GuestOrder.findOne({ order: order._id }).select('guestPhone trackingToken').lean();
+      if (!guestRecord) {
+        throw new createError('الطلب ده متسجل على حساب عميل. سجّل الدخول بنفس الحساب وشوفه في «طلباتي».', 404);
+      }
+      if (phone && phoneKey(guestRecord.guestPhone) !== phone) {
+        throw new createError('رقم الموبايل مش مطابق للطلب ده. جرّب الرقم اللي اتسجل بيه الطلب.', 404);
+      }
+      return res.status(200).json({ success: true, trackingToken: guestRecord.trackingToken });
+    }
+
+    // 4) nothing matched on the order number: the phone alone finds the latest order on it
+    if (phone) {
+      const latest = await GuestOrder.findOne({ guestPhone: { $regex: `${phone}$` } })
+        .sort({ createdAt: -1 })
+        .select('trackingToken')
+        .lean();
+      if (latest) {
+        return res.status(200).json({ success: true, trackingToken: latest.trackingToken });
+      }
+    }
+
+    throw new createError(
+      'مفيش طلب بالبيانات دي. اتأكد من رقم الطلب (شكله كده: \u2066261220-001-6619\u2069) أو من رقم الموبايل اللي اتسجل بيه الطلب.',
+      404
+    );
   } catch (err) {
     next(err);
   }

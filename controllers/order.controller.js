@@ -369,21 +369,21 @@ export const createOrder = async (req, res, next) => {
           ...sellerIds.map((sellerId) =>
             createNotifications({
               io, title: "🔔 طلب جديد",
-              message: `لديك طلب جديد. رقم الطلب: ${order._id.toString().slice(-6)}`,
+              message: `لديك طلب جديد. رقم الطلب: \u2066${order.orderNumber}\u2069`,
               type: "ORDER_PLACED", actor: req.user._id, userId: sellerId,
               data: { orderId: order._id }, link: `/orders/${order._id}`,
             })
           ),
           createNotifications({
             io, title: "✅ تم استلام طلبك",
-            message: `تم استلام طلبك رقم #${order._id.toString().slice(-6)} بنجاح وسيتم تجهيزه`,
+            message: `تم استلام طلبك رقم #\u2066${order.orderNumber}\u2069 بنجاح وسيتم تجهيزه`,
             type: "ORDER_PLACED", actor: req.user._id,
             userId: req.user._id.toString(),
             data: { orderId: order._id }, link: `/orders/${order._id}`,
           }),
           ...(adminUsersForOrder.length ? [createNotifications({
             io, title: "🔔 طلب جديد",
-            message: `طلب جديد. رقم الطلب: ${order._id.toString().slice(-6)}`,
+            message: `طلب جديد. رقم الطلب: \u2066${order.orderNumber}\u2069`,
             type: "ORDER_PLACED", actor: req.user._id,
             userId: adminUsersForOrder,
             data: { orderId: order._id }, link: `/orders/${order._id}`,
@@ -393,7 +393,7 @@ export const createOrder = async (req, res, next) => {
         // Web Push to admin devices (does not block the response)
         sendPushToAdmins({
           title: "🔔 طلب جديد",
-          body: `طلب جديد. رقم الطلب: ${order._id.toString().slice(-6)}`,
+          body: `طلب جديد. رقم الطلب: \u2066${order.orderNumber}\u2069`,
           url: "/admin",
           tag: `order-${order._id.toString()}`,
         }).catch((err) => console.error("[webPush] admin push failed:", err?.message));
@@ -482,7 +482,7 @@ export const orderComplete = async (req, res, next) => {
           ...sellerIds.map((sellerId) =>
             createNotifications({
               io, title: '💵 أرباح معلقة',
-              message: `تم استلام الطلب #${order._id.toString().slice(-6)}. رصيدك سيصبح متاحاً قريباً.`,
+              message: `تم استلام الطلب #\u2066${order.orderNumber}\u2069. رصيدك سيصبح متاحاً قريباً.`,
               type: 'ORDER_DELIVERED', actor: req.user._id,
               userId: sellerId,
               data: { orderId: order._id }, link: '/vendor/dashboard',
@@ -522,7 +522,7 @@ export const updatePayment = async (req, res, next) => {
           const sellerIds = [...new Set(order.items.map(item => item.seller.toString()))];
           await createNotifications({
             io, title: "💰 تم الدفع",
-            message: `تم تأكيد دفع الطلب رقم ${order._id.toString().slice(-6)}`,
+            message: `تم تأكيد دفع الطلب رقم \u2066${order.orderNumber}\u2069`,
             type: "ORDER_PAID", actor: req.user._id, userId: sellerIds,
             data: { orderId: order._id }, link: `/seller/orders/${order._id}`,
           });
@@ -901,7 +901,7 @@ export const processOrderPayout = async (req, res, next) => {
         for (const sellerId of sellerIds) {
           await createNotifications({
             io, title: '💵 أرباح جديدة',
-            message: `إضافة ${amount.toFixed(2)} جنيه لمحفظتك من الطلب #${order._id.toString().slice(-6)}`,
+            message: `إضافة ${amount.toFixed(2)} جنيه لمحفظتك من الطلب #\u2066${order.orderNumber}\u2069`,
             type: 'PAYOUT_COMPLETED', actor: req.user._id, userId: sellerId,
             data: { orderId: order._id }, link: `/vendor/dashbord`,
           });
