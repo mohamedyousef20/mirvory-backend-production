@@ -18,6 +18,27 @@ const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
 // ==========================================
 // 📦 PRODUCT CRUD & MANAGEMENT
 // ==========================================
+// ---------------------------------------------------------------------------
+// Multi-store scoping (additive, Mirvory-safe).
+// Only the storefronts listed here are scoped. A missing header, "mirvory", or
+// any unknown slug returns null, and every query below then behaves exactly as
+// it did before this feature existed. Existing products carry no `store` value,
+// so a Mirvory request never filters on it.
+// ---------------------------------------------------------------------------
+const SCOPED_STORES = ["se7en", "av"];
+
+const storeScope = (req) => {
+  const raw = (req.headers["x-store-slug"] || "").toString().trim().toLowerCase();
+  return SCOPED_STORES.includes(raw) ? raw : null;
+};
+
+// Where a written product belongs: explicit body value first, then the storefront
+// header, then Mirvory. Anything unrecognised is Mirvory, never a new store.
+const storeForWrite = (req, productData = {}) => {
+  const raw = (productData.store || req.headers["x-store-slug"] || "").toString().trim().toLowerCase();
+  return SCOPED_STORES.includes(raw) ? raw : "mirvory";
+};
+
 export const createProduct = async (req, res, next) => {
   console.log('>>start')
   try {
@@ -74,6 +95,7 @@ export const createProduct = async (req, res, next) => {
 
     const product = await Product.create({
       seller: req.user._id,
+      store: storeForWrite(req, productData),
       title: productData.title,
       description: productData.description,
       videoUrl,
@@ -161,6 +183,12 @@ export const updateProduct = async (req, res, next) => {
       // and a later validation/database failure must leave the original intact.
     }
     Object.assign(product, fields);
+    // Multi-store: an admin may move a product between stores; nothing else does.
+    if (isAdminEditor && parsedUpdates.store !== undefined) {
+      const nextStore = String(parsedUpdates.store).trim().toLowerCase();
+      if (!['mirvory', 'se7en', 'av'].includes(nextStore)) throw new createError('store: invalid value', 400);
+      product.store = nextStore;
+    }
     if (isAdminEditor) {
       if (fields.status === 'deleted' || fields.status === 'pending' || fields.isApproved === false) {
         product.isApproved = false;
@@ -421,6 +449,9 @@ export const getProducts = async (req, res, next) => {
       filter[key] = facetFilter[key];
     });
 
+    const scope = storeScope(req);
+    if (scope) filter.store = scope;
+
     const [total, products] = await Promise.all([
       Product.countDocuments(filter),
       Product.find(filter)
@@ -442,6 +473,8 @@ export const getProducts = async (req, res, next) => {
 export const getProductFilterFacets = async (req, res, next) => {
   try {
     const { filter } = buildProductFilter(req.query);
+    const scope = storeScope(req);
+    if (scope) filter.store = scope;
     const facets = await buildProductFacets(Product, filter);
     res.status(200).json({ success: true, data: facets });
   } catch (error) { next(error); }
@@ -497,6 +530,9 @@ export const getProductById = async (req, res, next) => {
       .populate('category', '_id name nameEn description descriptionEn videoUrl').lean();
 
     if (!product || product.status === 'deleted') throw new createError("المنتج غير موجود", 404);
+
+    const scope = storeScope(req);
+    if (scope && product.store !== scope) throw new createError("المنتج غير موجود", 404);
     res.status(200).json({ success: true, product: toClientProduct(product) });
   } catch (error) { next(error); }
 };
@@ -504,6 +540,8 @@ export const getProductById = async (req, res, next) => {
 export const getFeaturedProducts = async (req, res, next) => {
   try {
     const filter = { isApproved: true, isFeatured: true, status: 'available' };
+    const scope = storeScope(req);
+    if (scope) filter.store = scope;
     const products = await Product.find(filter)
       .populate('seller', 'firstName lastName')
       .populate('category', 'name nameEn')
@@ -518,6 +556,8 @@ export const getFeaturedProducts = async (req, res, next) => {
 export const getNewArrivals = async (req, res, next) => {
   try {
     const filter = { isApproved: true, status: 'available' };
+    const scope = storeScope(req);
+    if (scope) filter.store = scope;
     const products = await Product.find(filter)
       .populate('seller', 'firstName lastName')
       .populate('category', 'name nameEn')
@@ -574,6 +614,9 @@ export const getProductsByCategory = async (req, res, next) => {
 
     console.log("Filter constructed:", filter);
 
+    const scope = storeScope(req);
+    if (scope) filter.store = scope;
+
     const [total, products] = await Promise.all([
       Product.countDocuments(filter),
 
@@ -609,3 +652,4 @@ export const getProductForAdminEdit = async (req, res, next) => {
     res.json({ success: true, product: toClientProduct(product) });
   } catch (error) { next(error); }
 };
+ 
