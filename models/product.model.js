@@ -25,6 +25,9 @@ const colorSchema = new mongoose.Schema({
 
 const productSchema = new mongoose.Schema({
   seller: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+  // Multi-store scoping (additive). Products created before this field existed carry no
+  // value and are treated as Mirvory's: a Mirvory request never filters on `store`.
+  store: { type: String, enum: ['mirvory', 'se7en', 'av'], default: 'mirvory' },
   title: { type: String, required: true },
   description: { type: String, required: true },
   // v5: the global `images[]` and `sizes[]` fields were removed. Images and sizes live inside `colors[]`.
@@ -86,6 +89,7 @@ productSchema.index({ seller: 1, createdAt: -1 });
 productSchema.index({ category: 1, status: 1 });
 productSchema.index({ isFeatured: 1, status: 1 });
 productSchema.index({ status: 1, isApproved: 1, createdAt: -1 });
+productSchema.index({ store: 1, status: 1, isApproved: 1 });
 productSchema.index({ price: 1 });
 productSchema.index({ sold: -1 });
 productSchema.index({ 'ratings.average': -1 });
@@ -106,4 +110,4 @@ productSchema.index({
   name: 'product_text_search'
 });
 
-export default mongoose.model('Product', productSchema);
+export default mongoose.model('Product', productSchema); 
