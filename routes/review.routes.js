@@ -8,6 +8,9 @@ import {
   pendingReviewCount,
   updateReviewStatus,
   deleteReview,
+  blockReviewAuthor,
+  listBlocks,
+  unblock,
 } from '../controllers/review.controller.js';
 
 const router = express.Router();
@@ -26,7 +29,10 @@ router.post('/', reviewWriteLimiter, createReview);
 
 router.get('/', protect, isAdmin, listReviews);
 router.get('/pending-count', protect, isAdmin, pendingReviewCount);
+router.get('/blocks', protect, isAdmin, listBlocks);
+router.delete('/blocks/:id', protect, isAdmin, unblock);
 router.patch('/:id', protect, isAdmin, updateReviewStatus);
+router.post('/:id/block', protect, isAdmin, blockReviewAuthor);
 router.delete('/:id', protect, isAdmin, deleteReview);
 
 export default router;
