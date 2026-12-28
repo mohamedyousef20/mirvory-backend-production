@@ -21,6 +21,7 @@ import unavailableProductRequestRoutes from './unavailableProductRequest.routes.
 import loyaltyRoutes from './loyalty.routes.js';
 import analyticsRoutes from './analytics.routes.js';
 import behaviorRoutes from './behavior.routes.js';
+import reviewRoutes from './review.routes.js';
 
 const mountRoutes = (app) => {
     app.use('/api/products', productRoutes);
@@ -46,6 +47,7 @@ const mountRoutes = (app) => {
     app.use('/api/loyalty', loyaltyRoutes);
     app.use('/api/analytics', analyticsRoutes);
     app.use('/api/behavior', behaviorRoutes);
+    app.use('/api/reviews', reviewRoutes);
 };
 
 export default mountRoutes;
