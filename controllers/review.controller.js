@@ -81,10 +81,56 @@ const publicReview = (r) => ({
   name: r.name,
   rating: r.rating,
   comment: r.comment,
+  source: r.source || '',
   createdAt: r.createdAt,
 });
 
 // ─── Public: write a review (goes in as pending) ─────────────────────────────
+// ─── Admin: the shop owner adds a review himself (published straight away) ───
+// He types the words and names the source, so the review is his own act and the
+// product page can show where the words came from.
+export const createReviewAsAdmin = async (req, res) => {
+  try {
+    const { productId, name, rating, comment, source } = req.body || {};
+    if (!productId || !mongoose.Types.ObjectId.isValid(String(productId))) {
+      return res.status(400).json({ message: 'المنتج غير موجود.' });
+    }
+    const product = await Product.findById(productId).select('_id').lean();
+    if (!product) return res.status(404).json({ message: 'المنتج غير موجود.' });
+    const cleanName = String(name || '').trim();
+    const cleanComment = String(comment || '').trim();
+    const cleanSource = String(source || '').trim();
+    const stars = Number(rating);
+    if (cleanName.length < 2 || cleanName.length > MAX_NAME) {
+      return res.status(400).json({ message: 'اكتب اسم صاحب التقييم (2 إلى 60 حرف).' });
+    }
+    if (!Number.isFinite(stars) || stars < 1 || stars > 5) {
+      return res.status(400).json({ message: 'اختار تقييم من 1 إلى 5 نجوم.' });
+    }
+    if (cleanComment.length < 1 || cleanComment.length > MAX_COMMENT) {
+      return res.status(400).json({ message: 'اكتب نص التقييم (حتى ' + MAX_COMMENT + ' حرف).' });
+    }
+    if (cleanSource.length > 60) {
+      return res.status(400).json({ message: 'اسم المصدر طويل جدًا.' });
+    }
+    const review = await Review.create({
+      product,
+      name: cleanName,
+      comment: cleanComment,
+      rating: stars,
+      source: cleanSource,
+      addedByAdmin: true,
+      status: 'approved',
+      moderatedAt: new Date(),
+      moderatedBy: req.user?._id || null,
+    });
+    return res.status(201).json({ review: publicReview(review) });
+  } catch (error) {
+    console.error('createReviewAsAdmin', error);
+    return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
+  }
+};
+
 export const createReview = async (req, res) => {
   try {
     const { productId, name, contact, rating, comment } = req.body || {};
@@ -176,7 +222,7 @@ export const getProductReviews = async (req, res) => {
       Review.find({ product, status: 'approved' })
         .sort({ createdAt: -1 })
         .limit(50)
-        .select('name rating comment createdAt')
+        .select('name rating comment source createdAt')
         .lean(),
       Review.aggregate([
         { $match: { product, status: 'approved' } },
