@@ -3,6 +3,7 @@ import rateLimit from 'express-rate-limit';
 import { protect, isAdmin } from '../middlewares/auth.js';
 import {
   createReview,
+  createReviewAsAdmin,
   getProductReviews,
   listReviews,
   pendingReviewCount,
@@ -27,6 +28,7 @@ const reviewWriteLimiter = rateLimit({
 router.get('/product/:productId', getProductReviews);
 router.post('/', reviewWriteLimiter, createReview);
 
+router.post('/admin', protect, isAdmin, createReviewAsAdmin);
 router.get('/', protect, isAdmin, listReviews);
 router.get('/pending-count', protect, isAdmin, pendingReviewCount);
 router.get('/blocks', protect, isAdmin, listBlocks);
