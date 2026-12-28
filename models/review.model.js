@@ -14,6 +14,11 @@ const reviewSchema = new mongoose.Schema(
     contact: { type: String, trim: true, maxlength: 120, default: '' },
     rating: { type: Number, required: true, min: 1, max: 5 },
     comment: { type: String, required: true, trim: true, maxlength: 1000 },
+    // Set when the shop owner adds a review himself and names where the words came from
+    // (for example a WhatsApp conversation). Shown on the product page next to the name.
+    source: { type: String, default: '', trim: true, maxlength: 60 },
+    // True when the shop owner added it from the dashboard instead of a visitor through the form.
+    addedByAdmin: { type: Boolean, default: false },
     status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending', index: true },
     // sha256(ip|productId|user-agent): lets us keep one review per person per product
     // without storing the visitor's IP address.
