@@ -2,11 +2,62 @@ import crypto from 'crypto';
 import mongoose from 'mongoose';
 import Review from '../models/review.model.js';
 import Product from '../models/product.model.js';
+import ReviewBlock from '../models/reviewBlock.model.js';
+import jwt from 'jsonwebtoken';
+import User from '../models/user.model.js';
 
 const MIN_COMMENT = 5;
 const MAX_COMMENT = 1000;
 const MAX_NAME = 60;
 const MAX_CONTACT = 120;
+
+const clientIp = (req) => {
+  const forwarded = (req.headers['x-forwarded-for'] || '').toString().split(',')[0].trim();
+  return forwarded || req.ip || '';
+};
+
+const hashIp = (req) => crypto.createHash('sha256').update(`ip|${clientIp(req)}`).digest('hex').slice(0, 40);
+
+const normPhone = (value) => {
+  const digits = String(value || '').replace(/[^\d+]/g, '');
+  return digits.replace(/\D/g, '').length >= 8 ? digits : '';
+};
+
+const normEmail = (value) => {
+  const email = String(value || '').trim().toLowerCase();
+  return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? email : '';
+};
+
+// Every identifier this submission can be tied to.
+const identifiersFor = (req, contact) => {
+  const list = [];
+  const phone = normPhone(contact);
+  if (phone) list.push(`phone:${phone}`);
+  const email = normEmail(contact);
+  if (email) list.push(`email:${email}`);
+  const ipHash = hashIp(req);
+  if (ipHash) list.push(`ip:${ipHash}`);
+  if (req.user?._id) list.push(`user:${String(req.user._id)}`);
+  return list;
+};
+
+const findBlock = async (identifiers) => {
+  if (!identifiers.length) return null;
+  return ReviewBlock.findOne({ identifier: { $in: identifiers } }).lean();
+};
+
+// A visitor may be signed in. Never fail the request if they are not.
+const readOptionalUser = async (req) => {
+  try {
+    const token = req.cookies?.accessToken || (req.headers.authorization?.startsWith('Bearer') ? req.headers.authorization.split(' ')[1] : null);
+    if (!token) return;
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findById(decoded.id).select('_id').lean();
+    if (user) req.user = user;
+  } catch {
+    /* a guest is fine */
+  }
+};
 
 const hashVisitor = (req, productId) => {
   const forwarded = (req.headers['x-forwarded-for'] || '').toString().split(',')[0].trim();
@@ -74,6 +125,17 @@ export const createReview = async (req, res) => {
       return res.status(400).json({ message: messages[spam] || 'التعليق مرفوض.' });
     }
 
+    await readOptionalUser(req);
+
+    const identifiers = identifiersFor(req, cleanContact);
+    const block = await findBlock(identifiers);
+    if (block) {
+      return res.status(403).json({
+        message: 'مش مسموح لك تكتب تقييمات على الموقع. لو في حاجة غلط كلم خدمة العملاء.',
+        blocked: true,
+      });
+    }
+
     const visitorHash = hashVisitor(req, String(productId));
     const existing = await Review.findOne({ product: productId, visitorHash }).select('_id status').lean();
     if (existing) {
@@ -88,6 +150,8 @@ export const createReview = async (req, res) => {
       comment: cleanComment,
       status: 'pending',
       visitorHash,
+      ipHash: hashIp(req),
+      user: req.user?._id || null,
     });
 
     return res.status(201).json({
@@ -148,7 +212,19 @@ export const listReviews = async (req, res) => {
     ]);
     const byStatus = { pending: 0, approved: 0, rejected: 0 };
     counts.forEach((c) => { if (byStatus[c._id] !== undefined) byStatus[c._id] = c.count; });
-    return res.json({ reviews, total, page, pages: Math.ceil(total / limit) || 1, counts: byStatus });
+    const blockedIdentifiers = await ReviewBlock.find({ kind: { $in: ['phone', 'email', 'user'] } }).select('identifier').lean();
+    const blockedSet = new Set(blockedIdentifiers.map((b) => b.identifier));
+    const withBlocked = reviews.map((r) => {
+      const phone = normPhone(r.contact);
+      const email = normEmail(r.contact);
+      const isBlocked =
+        (phone && blockedSet.has(`phone:${phone}`)) ||
+        (email && blockedSet.has(`email:${email}`)) ||
+        (r.user && blockedSet.has(`user:${String(r.user)}`)) ||
+        (r.ipHash && blockedSet.has(`ip:${r.ipHash}`)) || false;
+      return { ...r, blocked: Boolean(isBlocked) };
+    });
+    return res.json({ reviews: withBlocked, total, page, pages: Math.ceil(total / limit) || 1, counts: byStatus });
   } catch (error) {
     console.error('listReviews', error);
     return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
@@ -191,6 +267,78 @@ export const deleteReview = async (req, res) => {
     return res.json({ message: 'تم الحذف.' });
   } catch (error) {
     console.error('deleteReview', error);
+    return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
+  }
+};
+
+
+// ─── Admin: block the author of a review, everywhere ────────────────────────
+export const blockReviewAuthor = async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim().slice(0, 300);
+    const review = await Review.findById(req.params.id).lean();
+    if (!review) return res.status(404).json({ message: 'التقييم غير موجود.' });
+
+    const identifiers = [];
+    const phone = normPhone(review.contact);
+    if (phone) identifiers.push({ identifier: `phone:${phone}`, kind: 'phone' });
+    const email = normEmail(review.contact);
+    if (email) identifiers.push({ identifier: `email:${email}`, kind: 'email' });
+    if (review.ipHash) identifiers.push({ identifier: `ip:${review.ipHash}`, kind: 'ip' });
+    if (review.user) identifiers.push({ identifier: `user:${String(review.user)}`, kind: 'user' });
+
+    if (!identifiers.length) {
+      return res.status(400).json({ message: 'مفيش بيانات كفاية لحظر صاحب التقييم.' });
+    }
+
+    await Promise.all(
+      identifiers.map((item) =>
+        ReviewBlock.findOneAndUpdate(
+          { identifier: item.identifier },
+          {
+            $set: {
+              kind: item.kind,
+              label: review.name || '',
+              reason,
+              sourceReview: review._id,
+              createdBy: req.user?._id || null,
+            },
+          },
+          { upsert: true, new: true, setDefaultsOnInsert: true }
+        )
+      )
+    );
+
+    await Review.findByIdAndUpdate(review._id, {
+      status: 'rejected',
+      moderatedAt: new Date(),
+      moderatedBy: req.user?._id || null,
+    });
+
+    return res.json({ message: 'تم حظر صاحب التقييم ومنعه من الكتابة.', blocked: identifiers.length });
+  } catch (error) {
+    console.error('blockReviewAuthor', error);
+    return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
+  }
+};
+
+export const listBlocks = async (req, res) => {
+  try {
+    const blocks = await ReviewBlock.find({}).sort({ createdAt: -1 }).limit(200).lean();
+    return res.json({ blocks });
+  } catch (error) {
+    console.error('listBlocks', error);
+    return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
+  }
+};
+
+export const unblock = async (req, res) => {
+  try {
+    const removed = await ReviewBlock.findByIdAndDelete(req.params.id).lean();
+    if (!removed) return res.status(404).json({ message: 'الحظر غير موجود.' });
+    return res.json({ message: 'تم فك الحظر.' });
+  } catch (error) {
+    console.error('unblock', error);
     return res.status(500).json({ message: 'حصلت مشكلة، جرب تاني.' });
   }
 };
