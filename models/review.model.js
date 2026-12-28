@@ -1,0 +1,31 @@
+import mongoose from 'mongoose';
+
+/**
+ * A product review written by a visitor — no account needed.
+ *
+ * Nothing here is public until an admin approves it: the product page only ever reads
+ * `status: 'approved'`. `contact` is the visitor's phone or email, kept for the shop owner
+ * and never returned by any public endpoint.
+ */
+const reviewSchema = new mongoose.Schema(
+  {
+    product: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: true, index: true },
+    name: { type: String, required: true, trim: true, maxlength: 60 },
+    contact: { type: String, trim: true, maxlength: 120, default: '' },
+    rating: { type: Number, required: true, min: 1, max: 5 },
+    comment: { type: String, required: true, trim: true, maxlength: 1000 },
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending', index: true },
+    // sha256(ip|productId|user-agent): lets us keep one review per person per product
+    // without storing the visitor's IP address.
+    visitorHash: { type: String, default: '', index: true },
+    moderatedAt: { type: Date, default: null },
+    moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  },
+  { timestamps: true }
+);
+
+reviewSchema.index({ product: 1, status: 1, createdAt: -1 });
+
+const Review = mongoose.model('Review', reviewSchema);
+
+export default Review;
