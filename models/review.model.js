@@ -18,6 +18,10 @@ const reviewSchema = new mongoose.Schema(
     // sha256(ip|productId|user-agent): lets us keep one review per person per product
     // without storing the visitor's IP address.
     visitorHash: { type: String, default: '', index: true },
+    // sha256(ip) alone: a block has to follow the visitor to every product, not just this one.
+    ipHash: { type: String, default: '', index: true },
+    // Set when the visitor happened to be signed in; lets a block follow the account.
+    user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
     moderatedAt: { type: Date, default: null },
     moderatedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   },
