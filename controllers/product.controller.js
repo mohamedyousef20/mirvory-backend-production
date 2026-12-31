@@ -1,6 +1,7 @@
 import Category from '../models/category.model.js';
 import { productEditFields } from '../utils/productEdit.js';
 import Product from '../models/product.model.js';
+import Review from '../models/review.model.js';
 import User from '../models/user.model.js';
 import mongoose from 'mongoose';
 import { createNotifications } from '../utils/notification.js';
@@ -533,6 +534,26 @@ export const getProductById = async (req, res, next) => {
 
     const scope = storeScope(req);
     if (scope && product.store !== scope) throw new createError("المنتج غير موجود", 404);
+
+    // The rating next to the price and the reviews block must show the same figure, so the
+    // rating is computed from the published reviews. Products with no published review keep
+    // the stored field, so nothing that relied on it breaks.
+    try {
+      const [agg] = await Review.aggregate([
+        { $match: { product: new mongoose.Types.ObjectId(productId), status: 'approved' } },
+        { $group: { _id: null, count: { $sum: 1 }, average: { $avg: '$rating' } } },
+      ]);
+      if (agg && agg.count > 0) {
+        product.ratings = {
+          ...(product.ratings || {}),
+          average: Math.round(agg.average * 10) / 10,
+          count: agg.count,
+        };
+      }
+    } catch (err) {
+      console.error('Review rating aggregate failed:', err.message);
+    }
+
     res.status(200).json({ success: true, product: toClientProduct(product) });
   } catch (error) { next(error); }
 };
