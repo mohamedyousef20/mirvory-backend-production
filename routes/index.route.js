@@ -6,6 +6,7 @@ import guestCartRoutes from './guestCart.routes.js';
 import notificationRoutes from './notification.routes.js';
 import pushRoutes from './push.routes.js';
 import returnRoutes from './return.routes.js';
+import guestReturnRoutes from './guestReturn.routes.js';
 import pickupRoutes from './pickup.routes.js';
 import cartRoutes from './cart.routes.js';
 import categoryRoutes from './category.routes.js';
@@ -33,6 +34,7 @@ const mountRoutes = (app) => {
     app.use('/api/notifications', notificationRoutes);
     app.use('/api/push', pushRoutes);
     app.use('/api/returns', returnRoutes);
+    app.use('/api/guest-returns', guestReturnRoutes);
     app.use('/api/pickup', pickupRoutes);
     app.use('/api/categories', categoryRoutes);
     app.use('/api/announcements', announcementRoutes);
