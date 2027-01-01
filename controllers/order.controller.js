@@ -16,8 +16,37 @@ import LoyaltyTransaction from '../models/loyaltyTransaction.model.js';
 import { computeRedemption } from '../utils/loyaltyMath.js';
 import { resolveSelection, reserveStock, returnStock, restoreOrderStock } from '../utils/inventory.js';
 import { priceOrder } from '../services/promotion.service.js';
+import { canShip, confirmationFromDelivery, CONFIRMATION_STATUS, CONFIRMATION_STATUS_VALUES } from '../utils/confirmationStatus.js';
 
 const isValidObjectId = (id) => mongoose.Types.ObjectId.isValid(id);
+// ─── Order confirmation (manual path only: no WhatsApp API on this branch) ────
+const logConfirmation = async (orderId, entry) => {
+  try {
+    await Order.updateOne(
+      { _id: orderId },
+      {
+        $push: {
+          "confirmation.logs": {
+            $each: [{
+              at: new Date(),
+              action: entry.action || "note",
+              actorType: entry.actorType || "system",
+              actorId: entry.actorId || null,
+              actorName: entry.actorName || null,
+              detail: String(entry.detail || "").slice(0, 400),
+              source: entry.source || "admin",
+            }],
+            $slice: -60,
+          },
+        },
+        $set: { "confirmation.statusUpdatedAt": new Date() },
+      }
+    );
+  } catch (err) {
+    console.error("[confirmation] log write failed:", err?.message);
+  }
+};
+
 const getEffectivePrice = (product) => {
   return product.discountedPrice ?? product.price;
 };
@@ -543,7 +572,23 @@ export const updateDeliveryStatus = async (req, res, next) => {
     if (!order) throw new createError("الطلب غير موجود", 404);
 
     const oldStatus = order.deliveryStatus;
+    const oldConfirmation = order.confirmationStatus || CONFIRMATION_STATUS.PENDING;
+
+    // Only a confirmed order may be handed to the courier. This is the API-side
+    // half of the rule; the admin panel hides the option as well.
+    if (deliveryStatus === 'shipped' && !canShip(oldConfirmation)) {
+      throw new createError(
+        "الطلب لسه متأكدش من العميل. أكّده الأول (واتساب أو بالهاتف) قبل الشحن.",
+        409
+      );
+    }
+
     order.deliveryStatus = deliveryStatus;
+    const nextConfirmation = confirmationFromDelivery({ deliveryStatus, current: oldConfirmation });
+    if (nextConfirmation !== oldConfirmation) {
+      order.confirmationStatus = nextConfirmation;
+      order.set('confirmation.statusUpdatedAt', new Date());
+    }
 
     // Return the stock to the exact color + size when an order is cancelled before delivery.
     // (A delivered order that comes back is a return: the goods must be inspected first, so no automatic restock.)
@@ -593,7 +638,157 @@ export const updateDeliveryStatus = async (req, res, next) => {
       } catch (err) { console.error(err); }
     })();
 
+    if (nextConfirmation !== oldConfirmation) {
+      logConfirmation(order._id, {
+        action: `delivery_${deliveryStatus}`,
+        actorType: "admin",
+        actorId: req.user._id,
+        detail: `حالة التأكيد اتغيرت إلى ${nextConfirmation} مع حالة التوصيل ${deliveryStatus}`,
+        source: "admin",
+      });
+    }
+
     res.json({ message: 'تم التحديث' });
+  } catch (err) { next(err); }
+};
+
+/**
+ * POST /api/orders/:id/message-log (admin)
+ * The owner sent a WhatsApp message by hand (wa.me). This records it, so the
+ * panel can show who has been messaged and who has not — nothing is sent here.
+ *   kind: "confirmation" | "status"
+ *   status: shipped | out_for_delivery | delivered | delayed (kind=status only)
+ */
+const STATUS_MESSAGE_LABELS = {
+  shipped: "تم الشحن",
+  out_for_delivery: "مع المندوب",
+  delivered: "تم التوصيل",
+  delayed: "تأخير",
+};
+
+export const logOrderMessage = async (req, res, next) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      throw new createError('صلاحيات غير كافية', 403);
+    }
+    const { id } = req.params;
+    if (!isValidObjectId(id)) throw new createError('معرف الطلب غير صالح', 400);
+
+    const kind = String(req.body?.kind || '').trim();
+    const statusKey = String(req.body?.status || '').trim();
+    if (!['confirmation', 'status'].includes(kind)) throw new createError('نوع الرسالة غير صحيح', 400);
+    if (kind === 'status' && !STATUS_MESSAGE_LABELS[statusKey]) throw new createError('حالة غير معروفة', 400);
+
+    const order = await Order.findById(id).select('orderNumber confirmationStatus').lean();
+    if (!order) throw new createError('الطلب غير موجود', 404);
+
+    const now = new Date();
+    const isConfirmation = kind === 'confirmation';
+
+    if (isConfirmation) {
+      await Order.updateOne(
+        { _id: id },
+        {
+          $set: {
+            'confirmation.sentAt': now,
+            'confirmation.lastMessage': 'confirmation',
+            'confirmation.statusUpdatedAt': now,
+            // A sent message is still waiting on the customer: never overwrite a decision.
+            ...(order.confirmationStatus && order.confirmationStatus !== 'pending_confirmation'
+              ? {}
+              : { confirmationStatus: CONFIRMATION_STATUS.PENDING }),
+          },
+          $inc: { 'confirmation.sentCount': 1 },
+        }
+      );
+    } else {
+      await Order.updateOne(
+        { _id: id },
+        {
+          $set: {
+            'confirmation.lastMessage': `status:${statusKey}`,
+            'confirmation.statusUpdatedAt': now,
+          },
+          $inc: { 'confirmation.sentCount': 1 },
+        }
+      );
+    }
+
+    await logConfirmation(id, {
+      action: isConfirmation ? 'confirmation_sent' : `status_message_sent:${statusKey}`,
+      actorType: 'admin',
+      actorId: req.user._id,
+      actorName: `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || 'admin',
+      detail: isConfirmation
+        ? 'اتبعتت رسالة تأكيد الأوردر على واتساب (يدوي)'
+        : `اتبعتت رسالة تحديث الحالة: ${STATUS_MESSAGE_LABELS[statusKey]} (يدوي)`,
+    });
+
+    res.json({
+      success: true,
+      kind,
+      status: isConfirmation ? 'pending_confirmation' : statusKey,
+      sentAt: now,
+      message: isConfirmation ? 'تم تسجيل إرسال التأكيد' : 'تم تسجيل رسالة الحالة',
+    });
+  } catch (err) { next(err); }
+};
+
+/**
+ * PATCH /api/orders/:id/confirm-phone (admin)
+ * «تأكيد بالهاتف»: the admin called the customer and confirmed the order by
+ * voice. Records who confirmed and when; only a confirmed order can ship.
+ */
+export const confirmByPhoneAdmin = async (req, res, next) => {
+  try {
+    if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+      throw new createError('صلاحيات غير كافية', 403);
+    }
+    const { id } = req.params;
+    if (!isValidObjectId(id)) throw new createError('معرف الطلب غير صالح', 400);
+
+    const order = await Order.findById(id);
+    if (!order) throw new createError('الطلب غير موجود', 404);
+
+    const current = order.confirmationStatus || CONFIRMATION_STATUS.PENDING;
+    if ([CONFIRMATION_STATUS.SHIPPED, CONFIRMATION_STATUS.DELIVERED, CONFIRMATION_STATUS.RETURNED].includes(current)) {
+      throw new createError('الطلب اتشحن خلاص، مينفعش يتأكد بالهاتف من هنا', 409);
+    }
+
+    const now = new Date();
+    const adminName = `${req.user.firstName || ''} ${req.user.lastName || ''}`.trim() || req.user.email || 'admin';
+
+    await Order.updateOne(
+      { _id: id },
+      {
+        $set: {
+          confirmationStatus: CONFIRMATION_STATUS.CONFIRMED,
+          'confirmation.statusUpdatedAt': now,
+          'confirmation.confirmedAt': now,
+          'confirmation.source': 'admin_phone',
+          'confirmation.confirmedBy': req.user._id,
+          'confirmation.confirmedByName': adminName,
+          'confirmation.confirmedByPhone.at': now,
+          'confirmation.confirmedByPhone.userId': req.user._id,
+        },
+      }
+    );
+
+    await logConfirmation(id, {
+      action: 'admin_confirmed_by_phone',
+      actorType: 'admin',
+      actorId: req.user._id,
+      actorName: adminName,
+      detail: 'تم التأكيد بالهاتف من لوحة التحكم',
+    });
+
+    res.json({
+      success: true,
+      message: `تم تأكيد الطلب بواسطة ${adminName}`,
+      confirmationStatus: CONFIRMATION_STATUS.CONFIRMED,
+      confirmedByName: adminName,
+      confirmedAt: now,
+    });
   } catch (err) { next(err); }
 };
 
@@ -671,6 +866,15 @@ export const getAdminOrders = async (req, res, next) => {
     const searchFilter = req.searchFilter || {};
 
     const filter = { ...filterObj, ...searchFilter };
+
+    // Confirmation filter: one status, or "awaiting" for the two states that
+    // still need a customer answer.
+    const wanted = String(req.query.confirmationStatus || "").trim();
+    if (wanted === "awaiting") {
+      filter.confirmationStatus = { $in: [CONFIRMATION_STATUS.PENDING, CONFIRMATION_STATUS.NO_RESPONSE] };
+    } else if (CONFIRMATION_STATUS_VALUES.includes(wanted)) {
+      filter.confirmationStatus = wanted;
+    }
 
     const total = await Order.countDocuments(filter);
     const orders = await Order.find(filter)

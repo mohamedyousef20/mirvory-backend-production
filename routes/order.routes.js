@@ -5,7 +5,7 @@ import { getAdminOrders, getSellerOrders,
       createOrder, confirmPreparation, confirmItemPreparation,
       createOrderFilterObj, updateDeliveryStatus,
       getUserOrderById, getUserOrders, printInvoice, processOrderPayout,
-      deleteOrder, updateShipment } from '../controllers/order.controller.js';
+      deleteOrder, updateShipment, confirmByPhoneAdmin, logOrderMessage } from '../controllers/order.controller.js';
 import { uploadSingleImage } from '../middlewares/upload.js';
 import { uploadPaymentProof, viewPaymentProof } from '../controllers/manualPayment.controller.js';
 import { isAdmin, isSeller, protect } from '../middlewares/auth.js';
@@ -25,6 +25,10 @@ router.get('/:id', getUserOrderById);
 router.get('/:id/invoice', printInvoice);
 // router.get('/vendor/:vendorId/earnings', isSeller, getVendorEarnings);
 router.patch('/updateDelivery', isAdmin, updateDeliveryStatus);
+// «تأكيد بالهاتف»: only a confirmed order can move to shipped.
+router.patch('/:id/confirm-phone', isAdmin, confirmByPhoneAdmin);
+// Records that a WhatsApp message was sent by hand (nothing leaves the server).
+router.post('/:id/message-log', isAdmin, logOrderMessage);
 router.patch('/shipment', isAdmin, updateShipment);
 router.patch('/prepared/:id', isSeller, confirmPreparation);
 router.patch('/prepared/:orderId/item/:itemId', isSeller, confirmItemPreparation);
